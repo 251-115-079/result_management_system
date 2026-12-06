@@ -1,41 +1,63 @@
 <?php
-session_start();
-include("db_connect.php");
+if (session_status() === PHP_SESSION_NONE) {
+    session_start();
+}
 
 if (!isset($_SESSION['admin'])) {
-    header("Location: admin_login.php");
-    exit();
+    exit("Unauthorized access!");
 }
+
+include("db_connect.php");
 
 if (!isset($_GET['id'])) {
-    header("Location: admin_manage_results.php");
+    echo "<script>
+        alert('Result ID missing!');
+        loadPageContent('admin_manage_results.php');
+    </script>";
     exit();
 }
 
-$id = mysqli_real_escape_string($conn, $_GET['id']);
+$id = intval($_GET['id']);
 
 // Check Result Exists
-$check = mysqli_query($conn, "SELECT * FROM result WHERE result_id='$id'");
+$check = $conn->prepare("
+    SELECT result_id
+    FROM results
+    WHERE result_id = ?
+");
 
-if(mysqli_num_rows($check)==0)
-{
-    header("Location: admin_manage_results.php");
-    exit();
-}
+$check->bind_param("i", $id);
+$check->execute();
 
-// Delete Result
-$delete = mysqli_query($conn, "DELETE FROM result WHERE result_id='$id'");
-
-if($delete)
-{
-    header("Location: admin_manage_results.php?msg=deleted");
-    exit();
-}
-else
-{
+if ($check->get_result()->num_rows == 0) {
     echo "<script>
-    alert('Failed to delete result!');
-    window.location='admin_manage_results.php';
+        alert('Result not found!');
+        loadPageContent('admin_manage_results.php');
     </script>";
+    exit();
+}
+
+// Delete only the result row
+$delete = $conn->prepare("
+    DELETE FROM results
+    WHERE result_id = ?
+");
+
+$delete->bind_param("i", $id);
+
+if ($delete->execute()) {
+
+    echo "<script>
+        alert('Result Deleted Successfully!');
+        loadPageContent('admin_manage_results.php');
+    </script>";
+
+} else {
+
+    echo "<script>
+        alert('Failed to delete result!');
+        loadPageContent('admin_manage_results.php');
+    </script>";
+
 }
 ?>

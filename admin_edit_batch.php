@@ -3,73 +3,139 @@ session_start();
 include("db_connect.php");
 
 if (!isset($_SESSION['admin'])) {
-    header("Location: admin_login.php");
-    exit();
+    exit("Unauthorized access!");
 }
 
-$id = mysqli_real_escape_string($conn, $_GET['id']);
-$result = mysqli_query($conn, "SELECT * FROM batch WHERE batch_id='$id'");
-$row = mysqli_fetch_assoc($result);
+$id = isset($_GET['id']) ? intval($_GET['id']) : 0;
+
+$stmt = $conn->prepare(
+    "SELECT * FROM departments WHERE department_id = ?"
+);
+$stmt->bind_param("i", $id);
+$stmt->execute();
+
+$row = $stmt->get_result()->fetch_assoc();
+
+if (!$row) {
+    exit("<div class='alert alert-danger'>Department not found!</div>");
+}
 
 $message = "";
 
 if (isset($_POST['update'])) {
-    $new_batch_id = mysqli_real_escape_string($conn, $_POST['batch_id']);
-    $batch_name   = mysqli_real_escape_string($conn, $_POST['batch_name']);
 
-    $check = mysqli_query($conn, "SELECT * FROM batch WHERE batch_id='$new_batch_id' AND batch_id<>'$id'");
+    $department_name = trim($_POST['department_name']);
 
-    if (mysqli_num_rows($check) > 0) {
-        $message = "<div class='alert alert-danger'>Batch ID already exists!</div>";
+    $check = $conn->prepare("
+        SELECT department_id
+        FROM departments
+        WHERE department_name = ? AND department_id <> ?
+    ");
+
+    $check->bind_param("si", $department_name, $id);
+    $check->execute();
+
+    if ($check->get_result()->num_rows > 0) {
+
+        $message = "<div class='alert alert-danger'>Department Name already exists!</div>";
+
     } else {
-        mysqli_query($conn, "UPDATE batch SET batch_id='$new_batch_id', batch_name='$batch_name' WHERE batch_id='$id'");
-        $message = "<div class='alert alert-success'>Batch Updated Successfully!</div>";
-        // আপডেট হওয়ার পর নতুন আইডি দিয়ে ডাটা রিফ্রেশ করা
-        $id = $new_batch_id;
-        $row['batch_id'] = $new_batch_id;
-        $row['batch_name'] = $batch_name;
+
+        $update = $conn->prepare("
+            UPDATE departments
+            SET department_name = ?
+            WHERE department_id = ?
+        ");
+
+        $update->bind_param("si", $department_name, $id);
+
+        if ($update->execute()) {
+
+            $message = "<div class='alert alert-success'>Department Updated Successfully!</div>";
+
+            $row['department_name'] = $department_name;
+
+        } else {
+
+            $message = "<div class='alert alert-danger'>Update Failed!</div>";
+
+        }
     }
 }
 ?>
 
 <div class="card border-0 shadow-sm bg-white rounded-3">
+
     <div class="card-header bg-warning text-dark py-3 fs-5 fw-bold d-flex align-items-center">
-        <i class="fa-solid fa-pen-to-square me-2"></i> Edit Batch
+        <i class="fa-solid fa-pen-to-square me-2"></i> Edit Department
     </div>
 
     <div class="card-body p-4">
+
         <?php echo $message; ?>
+
         <form id="edit-batch-form">
+
             <div class="mb-3">
-                <label class="form-label">Batch ID</label>
-                <input type="number" name="batch_id" class="form-control" value="<?php echo $row['batch_id']; ?>" required>
+                <label class="form-label">Department ID</label>
+
+                <input type="text"
+                       class="form-control"
+                       value="<?php echo htmlspecialchars($row['department_id']); ?>"
+                       readonly>
             </div>
+
             <div class="mb-3">
-                <label class="form-label">Batch Name</label>
-                <input type="text" name="batch_name" class="form-control" value="<?php echo $row['batch_name']; ?>" required>
+                <label class="form-label">Department Name</label>
+
+                <input type="text"
+                       name="department_name"
+                       class="form-control"
+                       value="<?php echo htmlspecialchars($row['department_name']); ?>"
+                       required>
             </div>
-            <button type="submit" name="update" class="btn btn-success px-4">Update Batch</button>
-            <button type="button" id="btn-back-batches" class="btn btn-secondary px-4">Back</button>
+
+            <button type="submit" name="update" class="btn btn-success px-4">
+                Update Department
+            </button>
+
+            <button type="button" id="btn-back-batches" class="btn btn-secondary px-4">
+                Back
+            </button>
+
         </form>
+
     </div>
 </div>
 
 <script>
-    $('#btn-back-batches').click(function(){
-        loadPageContent('admin_manage_batches.php');
+
+$('#btn-back-batches').click(function() {
+    loadPageContent('admin_manage_batches.php');
+});
+
+$('#edit-batch-form').on('submit', function(e) {
+
+    e.preventDefault();
+
+    var formData = $(this).serialize() + "&update=1";
+
+    $.ajax({
+        url: 'admin_edit_batch.php?id=<?php echo $id; ?>',
+        type: 'POST',
+        data: formData,
+
+        success: function(data) {
+            $('#dynamic-content').html(data);
+        },
+
+        error: function() {
+            $('#dynamic-content').html(
+                '<div class="alert alert-danger">Update Failed!</div>'
+            );
+        }
     });
 
-    $('#edit-batch-form').on('submit', function(e){
-        e.preventDefault();
-        var formData = $(this).serialize() + "&update=1";
-        
-        $.ajax({
-            url: 'admin_edit_batch.php?id=<?php echo $id; ?>',
-            type: 'POST',
-            data: formData,
-            success: function(data) {
-                $('#dynamic-content').html(data);
-            }
-        });
-    });
+});
+
 </script>

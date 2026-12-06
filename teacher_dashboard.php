@@ -1,369 +1,609 @@
 <?php
 session_start();
+require_once 'db_connect.php';
 
-
-$servername = "localhost";
-$username = "root";
-$password = ""; 
-$dbname = "student_result_management"; 
-
-$conn = new mysqli($servername, $username, $password, $dbname);
-if ($conn->connect_error) {
-    die("Connection failed: " . $conn->connect_error);
+if (!isset($_SESSION['teacher_id'])) {
+    header("Location: teacher_login.php");
+    exit();
 }
 
+$teacher_id = (int)$_SESSION['teacher_id'];
 
-$total_students = $conn->query("SELECT COUNT(*) as count FROM student")->fetch_assoc()['count'];
-$total_batches  = $conn->query("SELECT COUNT(*) as count FROM batch")->fetch_assoc()['count'];
-$total_courses  = $conn->query("SELECT COUNT(DISTINCT course_code) as count FROM result")->fetch_assoc()['count'];
-$total_results  = $conn->query("SELECT COUNT(*) as count FROM result")->fetch_assoc()['count'];
+$stmt = mysqli_prepare($conn, "
+    SELECT t.teacher_name, t.designation, t.department_id,
+           d.department_name
+    FROM teachers t
+    LEFT JOIN departments d ON t.department_id = d.department_id
+    WHERE t.teacher_id = ?
+");
+mysqli_stmt_bind_param($stmt, "i", $teacher_id);
+mysqli_stmt_execute($stmt);
+$teacher = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
 
-
-$recent_query = "SELECT r.*, s.student_name FROM result r 
-                 JOIN student s ON r.student_id = s.student_id 
-                 ORDER BY r.result_id DESC LIMIT 5";
-$recent_results = $conn->query($recent_query);
-
-
-$batch_chart_query = "SELECT b.batch_name, COUNT(s.student_id) as student_count 
-                      FROM batch b 
-                      LEFT JOIN student s ON b.batch_id = s.batch_id 
-                      GROUP BY b.batch_id";
-$batch_chart_res = $conn->query($batch_chart_query);
-
-$batch_labels = [];
-$batch_counts = [];
-while($row = $batch_chart_res->fetch_assoc()) {
-    $batch_labels[] = "CSE-" . $row['batch_name'];
-    $batch_counts[] = $row['student_count'];
+if (!$teacher) {
+    session_destroy();
+    header("Location: teacher_login.php");
+    exit();
 }
 
-// Results Overview By Grade
-$grades = ['A+', 'A', 'A-', 'B+', 'B', 'C', 'D', 'F'];
-$grade_counts = [];
-foreach($grades as $g) {
-    $grade_query = "SELECT COUNT(*) as count FROM result WHERE grade = '$g'";
-    $grade_counts[] = $conn->query($grade_query)->fetch_assoc()['count'];
-}
+$teacher_name = $teacher['teacher_name'];
+$teacher_designation = $teacher['designation'];
+$teacher_department = $teacher['department_name'] ?? 'Not Assigned';
+$department_id = (int)$teacher['department_id'];
+
+// Department Students
+$stmt = mysqli_prepare($conn,
+    "SELECT COUNT(*) AS total FROM students WHERE department_id = ?"
+);
+mysqli_stmt_bind_param($stmt, "i", $department_id);
+mysqli_stmt_execute($stmt);
+$total_students = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+
+// Assigned Courses
+$stmt = mysqli_prepare($conn,
+    "SELECT COUNT(*) AS total FROM teacher_courses WHERE teacher_id = ?"
+);
+mysqli_stmt_bind_param($stmt, "i", $teacher_id);
+mysqli_stmt_execute($stmt);
+$total_courses = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+
+// Results of Assigned Courses
+$stmt = mysqli_prepare($conn, "
+    SELECT COUNT(*) AS total
+    FROM results r
+    JOIN enrollments e ON r.enrollment_id = e.enrollment_id
+    JOIN teacher_courses tc ON e.course_id = tc.course_id
+    WHERE tc.teacher_id = ?
+");
+mysqli_stmt_bind_param($stmt, "i", $teacher_id);
+mysqli_stmt_execute($stmt);
+$total_results = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt))['total'];
+
+// Course List
+$course_query = "
+    SELECT c.course_id, c.course_code, c.course_name,
+           c.credit, sem.semester_name,
+           COUNT(DISTINCT e.student_id) AS student_count,
+           COUNT(DISTINCT r.result_id) AS result_count
+    FROM teacher_courses tc
+    JOIN courses c ON tc.course_id = c.course_id
+    LEFT JOIN semesters sem ON c.semester_id = sem.semester_id
+    LEFT JOIN enrollments e ON c.course_id = e.course_id
+    LEFT JOIN results r ON e.enrollment_id = r.enrollment_id
+    WHERE tc.teacher_id = ?
+    GROUP BY c.course_id, c.course_code, c.course_name,
+             c.credit, sem.semester_name
+    ORDER BY c.course_id
+";
+
+$stmt = mysqli_prepare($conn, $course_query);
+mysqli_stmt_bind_param($stmt, "i", $teacher_id);
+mysqli_stmt_execute($stmt);
+$courses = mysqli_stmt_get_result($stmt);
+
+// Recent Results
+$stmt = mysqli_prepare($conn, "
+    SELECT s.student_id, s.name AS student_name,
+           c.course_code, r.marks, r.grade
+    FROM results r
+    JOIN enrollments e ON r.enrollment_id = e.enrollment_id
+    JOIN students s ON e.student_id = s.student_id
+    JOIN courses c ON e.course_id = c.course_id
+    JOIN teacher_courses tc ON c.course_id = tc.course_id
+    WHERE tc.teacher_id = ?
+    ORDER BY r.result_id DESC
+    LIMIT 5
+");
+mysqli_stmt_bind_param($stmt, "i", $teacher_id);
+mysqli_stmt_execute($stmt);
+$recent_results = mysqli_stmt_get_result($stmt);
 ?>
 
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Teacher Dashboard - Metropolitan University</title>
-    
-    <!-- Bootstrap 5 & FontAwesome -->
-    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
-    <!-- Chart.js -->
-    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-    
-    <style>
-        :root {
-            --sidebar-bg: #112240;
-            --primary-blue: #0d6efd;
-            --body-bg: #f3f6f9;
-        }
-        body { font-family: 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: var(--body-bg); margin: 0; }
-        
-        
-        .sidebar { width: 260px; height: 100vh; background-color: var(--sidebar-bg); position: fixed; top: 0; left: 0; padding-top: 20px; z-index: 1000; }
-        .sidebar-brand { padding: 10px 24px; color: #fff; display: flex; align-items: center; gap: 12px; }
-        .sidebar-menu { list-style: none; padding: 20px 12px; margin: 0; }
-        .sidebar-menu li a { display: flex; align-items: center; gap: 15px; padding: 12px 16px; color: #a2b4c7; text-decoration: none; border-radius: 8px; font-weight: 500; transition: 0.3s; margin-bottom: 5px; }
-        .sidebar-menu li a:hover, .sidebar-menu li.active > a { background-color: var(--primary-blue); color: #fff; }
-        .menu-label { padding: 10px 24px; color: #506784; font-size: 11px; text-transform: uppercase; letter-spacing: 1px; font-weight: 600; }
-        
-        
-        .main-content { margin-left: 260px; min-height: 100vh; display: flex; flex-direction: column; }
-        .topbar { background-color: #0b5ed7; color: white; padding: 15px 30px; display: flex; justify-content: space-between; align-items: center; height: 60px; }
-        .wrapper { padding: 30px; }
-        
-        
-        .stat-card { background: white; border-radius: 12px; border: 1px solid #eef2f5; padding: 20px; display: flex; align-items: center; justify-content: space-between; box-shadow: 0 4px 12px rgba(0,0,0,0.01); }
-        .stat-icon { width: 50px; height: 50px; border-radius: 10px; display: flex; align-items: center; justify-content: center; font-size: 22px; }
-        
-        
-        .action-box { background: white; border-radius: 12px; padding: 25px; height: 100%; border: 1px solid #eef2f5; box-shadow: 0 4px 12px rgba(0,0,0,0.01); }
-        .action-btn { display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 15px; border-radius: 12px; border: none; text-decoration: none; font-weight: 600; font-size: 12px; transition: transform 0.2s; height: 100px; text-align: center; }
-        .action-btn:hover { transform: translateY(-3px); color: initial; }
-        
-        
-        .dashboard-card { background: white; border-radius: 12px; padding: 25px; border: 1px solid #eef2f5; box-shadow: 0 4px 12px rgba(0,0,0,0.01); height: 100%; }
-        .table th { background-color: #f8f9fa; color: #6c757d; font-size: 12px; text-transform: uppercase; letter-spacing: 0.5px; padding: 12px; }
-        .table td { padding: 12px; vertical-align: middle; font-size: 14px; }
-        .badge-grade { padding: 5px 10px; border-radius: 6px; font-weight: 600; font-size: 12px; }
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Teacher Dashboard - Metropolitan University</title>
 
-        
-        .sys-info-table td { padding: 12px 8px; border-bottom: 1px solid #f1f4f8; font-size: 14px; }
-        .sys-info-table tr:last-child td { border-bottom: none; }
-    </style>
+<link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+<link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css" rel="stylesheet">
+
+<style>
+:root {
+    --sidebar-bg: #112240;
+    --primary-blue: #0d6efd;
+    --body-bg: #f3f6f9;
+}
+body {
+    font-family: 'Segoe UI', Arial, sans-serif;
+    background: var(--body-bg);
+    margin: 0;
+}
+.sidebar {
+    width: 260px;
+    height: 100vh;
+    background: var(--sidebar-bg);
+    position: fixed;
+    top: 0;
+    left: 0;
+    padding-top: 20px;
+    z-index: 1000;
+    overflow-y: auto;
+}
+.sidebar-brand {
+    padding: 10px 24px;
+    color: white;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+}
+.sidebar-menu {
+    list-style: none;
+    padding: 20px 12px;
+    margin: 0;
+}
+.sidebar-menu li a {
+    display: flex;
+    align-items: center;
+    gap: 15px;
+    padding: 12px 16px;
+    color: #a2b4c7;
+    text-decoration: none;
+    border-radius: 8px;
+    margin-bottom: 5px;
+}
+.sidebar-menu li a:hover,
+.sidebar-menu li.active a {
+    background: var(--primary-blue);
+    color: white;
+}
+.menu-label {
+    padding: 10px 24px;
+    color: #788ba8;
+    font-size: 11px;
+    text-transform: uppercase;
+}
+.main-content {
+    margin-left: 260px;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+}
+.topbar {
+    background: #0b5ed7;
+    color: white;
+    padding: 15px 30px;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.wrapper {
+    padding: 30px;
+    flex: 1;
+}
+.stat-card, .dashboard-card, .action-box {
+    background: white;
+    border-radius: 12px;
+    border: 1px solid #eef2f5;
+    padding: 20px;
+    height: 100%;
+    box-shadow: 0 4px 12px rgba(0,0,0,0.02);
+}
+.stat-card {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+}
+.stat-icon {
+    width: 50px;
+    height: 50px;
+    border-radius: 10px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    font-size: 22px;
+}
+.action-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    padding: 12px;
+    border-radius: 12px;
+    text-decoration: none;
+    font-weight: 600;
+    font-size: 12px;
+    height: 100px;
+    text-align: center;
+}
+.action-btn:hover { transform: translateY(-3px); }
+.table th {
+    background: #f8f9fa;
+    color: #6c757d;
+    font-size: 12px;
+    text-transform: uppercase;
+    padding: 12px;
+}
+.table td { padding: 12px; vertical-align: middle; }
+.sys-info-table td {
+    padding: 12px 8px;
+    border-bottom: 1px solid #f1f4f8;
+    font-size: 14px;
+}
+@media(max-width:768px) {
+    .sidebar { width: 220px; }
+    .main-content { margin-left: 220px; }
+    .wrapper { padding: 15px; }
+    .topbar { padding: 12px 15px; }
+}
+</style>
 </head>
+
 <body>
 
-    
-    <div class="sidebar">
-        <div class="sidebar-brand">
-            <i class="fa-solid fa-graduation-cap text-white fs-3 bg-primary p-2 rounded-circle"></i>
-            <div>
-                <h6 class="m-0 fw-bold text-white">Metropolitan</h6>
-                <small style="font-size: 11px; color: #788ba8;">University</small>
-            </div>
+<div class="sidebar">
+    <div class="sidebar-brand">
+        <i class="fa-solid fa-graduation-cap text-white fs-3 bg-primary p-2 rounded-circle"></i>
+        <div>
+            <h6 class="m-0 fw-bold">Metropolitan</h6>
+            <small style="font-size:11px;color:#788ba8;">University</small>
         </div>
-        <div class="menu-label mt-4">Main Menu</div>
-        <ul class="sidebar-menu">
-            <li class="active"><a href="teacher_dashboard.php"><i class="fa-solid fa-chart-pie"></i> Dashboard</a></li>
-            <li><a href="add_student.php"><i class="fa-solid fa-user-plus"></i> Add Student</a></li>
-            <li><a href="add_result.php"><i class="fa-solid fa-file-circle-plus"></i> Add Result</a></li>
-            <li><a href="edit_result.php"><i class="fa-solid fa-pen-to-square"></i> Edit Result</a></li>
-            <li><a href="delete_result.php"><i class="fa-solid fa-trash-can"></i> Delete Result</a></li>
-            <li><a href="teacher_view_result.php"><i class="fa-solid fa-eye"></i> View Results</a></li>
-            <li class="mt-4"><a href="index.php" style="color: #ff6b6b;"><i class="fa-solid fa-right-from-bracket"></i> Logout</a></li>
-        </ul>
     </div>
 
-    
-    <div class="main-content">
-        
-        <div class="topbar">
-            <div class="d-flex align-items-center gap-2">
-                <i class="fa-solid fa-bars fs-5" style="cursor:pointer;"></i>
-                <h5 class="m-0 fw-semibold" style="font-size: 16px;">Student Result Management System</h5>
+    <div class="menu-label mt-4">Main Menu</div>
+
+    <ul class="sidebar-menu">
+        <li class="active">
+            <a href="teacher_dashboard.php">
+                <i class="fa-solid fa-chart-pie"></i> Dashboard
+            </a>
+        </li>
+        <li>
+            <a href="teacher_view_students.php">
+                <i class="fa-solid fa-users"></i> View Students
+            </a>
+        </li>
+        <li>
+            <a href="teacher_view_courses.php">
+                <i class="fa-solid fa-book"></i> My Courses
+            </a>
+        </li>
+        <li>
+            <a href="teacher_add_course.php">
+                <i class="fa-solid fa-book-medical"></i> Add New Course
+            </a>
+        </li>
+        <li>
+            <a href="teacher_add_result.php">
+                <i class="fa-solid fa-file-circle-plus"></i> Add Result
+            </a>
+        </li>
+        <li>
+            <a href="teacher_edit_result.php">
+                <i class="fa-solid fa-pen-to-square"></i> Edit Result
+            </a>
+        </li>
+        <li>
+            <a href="teacher_view_result.php">
+                <i class="fa-solid fa-eye"></i> View Results
+            </a>
+        </li>
+        <li class="mt-4">
+            <a href="teacher_logout.php" style="color:#ff6b6b;">
+                <i class="fa-solid fa-right-from-bracket"></i> Logout
+            </a>
+        </li>
+    </ul>
+</div>
+
+<div class="main-content">
+
+    <div class="topbar">
+        <h5 class="m-0 fw-semibold" style="font-size:16px;">
+            Student Result Management System
+        </h5>
+
+        <span class="fw-medium">
+            <i class="fa-solid fa-user-circle me-2"></i>
+            <?php echo htmlspecialchars($teacher_name); ?>
+        </span>
+    </div>
+
+    <div class="wrapper">
+        <?php if (isset($_GET['course_added'])): ?>
+    <div class="alert alert-success alert-dismissible fade show">
+        Course added and assigned successfully!
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+<?php endif; ?>
+
+<?php if (isset($_GET['course_deleted'])): ?>
+    <div class="alert alert-success alert-dismissible fade show">
+        Course deleted successfully!
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+<?php endif; ?>
+
+<?php if (isset($_GET['delete_error'])): ?>
+    <div class="alert alert-danger alert-dismissible fade show">
+        <?php
+        $errors = [
+            'invalid' => 'Invalid course selected.',
+            'unauthorized' => 'You cannot delete another teacher’s course.',
+            'used' => 'This course has student enrollments. It cannot be deleted.',
+            'failed' => 'Course could not be deleted.'
+        ];
+
+        echo htmlspecialchars(
+            $errors[$_GET['delete_error']] ?? 'An error occurred.'
+        );
+        ?>
+        <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+    </div>
+<?php endif; ?>
+
+        <div class="mb-4">
+            <h3 class="fw-bold m-0">Teacher Dashboard</h3>
+            <p class="text-muted small mb-1">
+                Welcome back, <?php echo htmlspecialchars($teacher_name); ?>
+            </p>
+            <small class="text-secondary">
+                <?php echo htmlspecialchars($teacher_designation); ?>
+                | <?php echo htmlspecialchars($teacher_department); ?>
+            </small>
+        </div>
+
+        <!-- Statistics -->
+        <div class="row g-3 mb-4">
+
+            <div class="col-md-4">
+                <div class="stat-card">
+                    <div>
+                        <p class="text-muted small fw-bold mb-1">DEPARTMENT STUDENTS</p>
+                        <h3 class="fw-bold text-primary m-0"><?php echo $total_students; ?></h3>
+                    </div>
+                    <div class="stat-icon bg-primary-subtle text-primary">
+                        <i class="fa-solid fa-users"></i>
+                    </div>
+                </div>
             </div>
-            <div class="d-flex align-items-center gap-2">
-                <img src="https://ui-avatars.com/api/?name=Teacher&background=fff&color=0d6efd" class="rounded-circle" width="35" alt="Profile">
-                <span class="fw-medium text-white">Teacher <i class="fa-solid fa-angle-down small ms-1"></i></span>
+
+            <div class="col-md-4">
+                <div class="stat-card">
+                    <div>
+                        <p class="text-muted small fw-bold mb-1">MY ASSIGNED COURSES</p>
+                        <h3 class="fw-bold text-warning m-0"><?php echo $total_courses; ?></h3>
+                    </div>
+                    <div class="stat-icon bg-warning-subtle text-warning">
+                        <i class="fa-solid fa-book"></i>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-md-4">
+                <div class="stat-card">
+                    <div>
+                        <p class="text-muted small fw-bold mb-1">MY COURSE RESULTS</p>
+                        <h3 class="fw-bold text-success m-0"><?php echo $total_results; ?></h3>
+                    </div>
+                    <div class="stat-icon bg-success-subtle text-success">
+                        <i class="fa-solid fa-file-invoice"></i>
+                    </div>
+                </div>
+            </div>
+
+        </div>
+
+        <!-- Quick Actions -->
+        <div class="row g-4 mb-4">
+            <div class="col-12">
+                <div class="action-box">
+                    <h6 class="fw-bold mb-3">Quick Actions</h6>
+
+                    <div class="row g-2">
+
+                        <div class="col-6 col-md-2">
+                            <a href="teacher_view_students.php" class="action-btn bg-primary-subtle text-primary">
+                                <i class="fa-solid fa-users fs-4 mb-2"></i>
+                                View Students
+                            </a>
+                        </div>
+
+                        <div class="col-6 col-md-2">
+                            <a href="teacher_view_courses.php" class="action-btn bg-info-subtle text-info">
+                                <i class="fa-solid fa-book fs-4 mb-2"></i>
+                                My Courses
+                            </a>
+                        </div>
+
+                        <div class="col-6 col-md-2">
+                            <a href="teacher_add_course.php" class="action-btn bg-warning-subtle text-warning">
+                                <i class="fa-solid fa-book-medical fs-4 mb-2"></i>
+                                Add New Course
+                            </a>
+                        </div>
+
+                        <div class="col-6 col-md-2">
+                            <a href="teacher_add_result.php" class="action-btn bg-success-subtle text-success">
+                                <i class="fa-solid fa-file-circle-plus fs-4 mb-2"></i>
+                                Add Result
+                            </a>
+                        </div>
+
+                        <div class="col-6 col-md-2">
+                            <a href="teacher_edit_result.php" class="action-btn bg-secondary-subtle text-secondary">
+                                <i class="fa-solid fa-pen-to-square fs-4 mb-2"></i>
+                                Edit Result
+                            </a>
+                        </div>
+
+                        <div class="col-6 col-md-2">
+                            <a href="teacher_view_result.php" class="action-btn bg-danger-subtle text-danger">
+                                <i class="fa-solid fa-eye fs-4 mb-2"></i>
+                                View Results
+                            </a>
+                        </div>
+
+                    </div>
+                </div>
             </div>
         </div>
 
-        <div class="wrapper">
-            <div class="mb-4">
-                <h3 class="fw-bold m-0 text-dark">Teacher Dashboard</h3>
-                <p class="text-muted small m-0">Welcome back, Teacher</p>
-            </div>
+        <!-- Assigned Courses -->
+        <div class="row g-4 mb-4">
+            <div class="col-12">
+                <div class="dashboard-card">
 
-            
-            <div class="row g-3 mb-4">
-                <div class="col-md-3">
-                    <div class="stat-card">
-                        <div>
-                            <p class="text-muted small mb-1 fw-bold">TOTAL STUDENTS</p>
-                            <h3 class="fw-bold m-0 text-primary"><?php echo $total_students; ?></h3>
-                        </div>
-                        <div class="stat-icon bg-primary-subtle text-primary"><i class="fa-solid fa-users"></i></div>
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h6 class="fw-bold m-0">My Assigned Courses</h6>
+                        <a href="teacher_add_course.php" class="btn btn-sm btn-primary">
+                            <i class="fa-solid fa-plus me-1"></i> Add New Course
+                        </a>
                     </div>
-                </div>
-                <div class="col-md-3">
-                    <div class="stat-card">
-                        <div>
-                            <p class="text-muted small mb-1 fw-bold">TOTAL BATCHES</p>
-                            <h3 class="fw-bold m-0 text-info"><?php echo $total_batches; ?></h3>
-                        </div>
-                        <div class="stat-icon bg-info-subtle text-info"><i class="fa-solid fa-folder"></i></div>
-                    </div>
-                </div>
-                <div class="col-md-3">
-                    <div class="stat-card">
-                        <div>
-                            <p class="text-muted small mb-1 fw-bold">TOTAL COURSES</p>
-                            <h3 class="fw-bold m-0 text-warning"><?php echo $total_courses; ?></h3>
-                        </div>
-                        <div class="stat-icon bg-warning-subtle text-warning"><i class="fa-solid fa-book"></i></div>
-                    </div>
-                </div>
-                <div class="col-md-3">
-                    <div class="stat-card">
-                        <div>
-                            <p class="text-muted small mb-1 fw-bold">TOTAL RESULTS</p>
-                            <h3 class="fw-bold m-0 text-success"><?php echo $total_results; ?></h3>
-                        </div>
-                        <div class="stat-icon bg-success-subtle text-success"><i class="fa-solid fa-file-invoice"></i></div>
-                    </div>
-                </div>
-            </div>
 
-            
-            <div class="row g-4 mb-4">
-               
-                <div class="col-lg-5">
-                    <div class="action-box">
-                        <h6 class="fw-bold text-dark mb-3">Quick Actions</h6>
-                        <div class="row g-2">
-                            <div class="col-4"><a href="add_student.php" class="action-btn bg-primary-subtle text-primary"><i class="fa-solid fa-user-plus mb-2 fs-4"></i>Add Student</a></div>
-                            <div class="col-4"><a href="add_result.php" class="action-btn bg-success-subtle text-success"><i class="fa-solid fa-file-circle-plus mb-2 fs-4"></i>Add Result</a></div>
-                            <div class="col-4"><a href="edit_result.php" class="action-btn bg-warning-subtle text-warning"><i class="fa-solid fa-pen-to-square mb-2 fs-4"></i>Edit Result</a></div>
-                            <div class="col-4"><a href="delete_result.php" class="action-btn bg-danger-subtle text-danger"><i class="fa-solid fa-trash-can mb-2 fs-4"></i>Delete Result</a></div>
-                            <div class="col-4"><a href="teacher_view_result.php" class="action-btn bg-info-subtle text-info"><i class="fa-solid fa-eye mb-2 fs-4"></i>View Results</a></div>
-                            <div class="col-4"><a href="index.php" class="action-btn bg-secondary-subtle text-secondary"><i class="fa-solid fa-right-from-bracket mb-2 fs-4"></i>Logout</a></div>
-                        </div>
-                    </div>
-                </div>
+                    <div class="table-responsive">
+                        <table class="table table-hover align-middle">
+                            <thead>
+                                <tr>
+                                    <th>Course Code</th>
+                                    <th>Course Name</th>
+                                    <th>Semester</th>
+                                    <th>Credit</th>
+                                    <th>Students</th>
+                                    <th>Results</th>
+                                    <th>Action</th>
+                                </tr>
+                            </thead>
 
-                
-                <div class="col-lg-7">
-                    <div class="dashboard-card">
-                        <div class="d-flex justify-content-between align-items-center mb-3">
-                            <h6 class="fw-bold text-dark m-0">Recent Results Added</h6>
-                            <a href="view_results.php" class="btn btn-sm btn-primary px-3">View All</a>
-                        </div>
-                        <div class="table-responsive">
-                            <table class="table table-hover align-middle mb-0">
-                                <thead>
+                            <tbody>
+                            <?php if ($courses && mysqli_num_rows($courses) > 0): ?>
+                                <?php while ($course = mysqli_fetch_assoc($courses)): ?>
                                     <tr>
-                                        <th>ID</th>
-                                        <th>Student Name</th>
-                                        <th>Course</th>
-                                        <th>Marks</th>
-                                        <th>Grade</th>
+                                        <td class="fw-semibold text-primary">
+                                            <?php echo htmlspecialchars($course['course_code']); ?>
+                                        </td>
+                                        <td><?php echo htmlspecialchars($course['course_name']); ?></td>
+                                        <td><?php echo htmlspecialchars($course['semester_name'] ?? 'N/A'); ?></td>
+                                        <td><?php echo htmlspecialchars($course['credit']); ?></td>
+                                        <td><?php echo (int)$course['student_count']; ?></td>
+                                        <td><?php echo (int)$course['result_count']; ?></td>
+                                        <td>
+                                            <form action="teacher_delete_course.php" method="POST"
+                                                  onsubmit="return confirm('Are you sure you want to delete this course?');">
+                                                <input type="hidden" name="course_id"
+                                                       value="<?php echo (int)$course['course_id']; ?>">
+                                                <button type="submit" class="btn btn-sm btn-danger">
+                                                    <i class="fa-solid fa-trash"></i> Delete
+                                                </button>
+                                            </form>
+                                        </td>
                                     </tr>
-                                </thead>
-                                <tbody>
-                                    <?php 
-                                    if ($recent_results && $recent_results->num_rows > 0) {
-                                        while($row = $recent_results->fetch_assoc()) {
-                                            $bg = ($row['grade'] == 'F') ? 'bg-danger text-white' : 'bg-success-subtle text-success';
-                                    ?>
-                                        <tr>
-                                            <td class="fw-semibold text-secondary"><?php echo htmlspecialchars($row['student_id']); ?></td>
-                                            <td class="fw-medium"><?php echo htmlspecialchars($row['student_name']); ?></td>
-                                            <td><?php echo htmlspecialchars($row['course_name']); ?></td>
-                                            <td><?php echo htmlspecialchars($row['marks']); ?></td>
-                                            <td><span class="badge-grade <?php echo $bg; ?>"><?php echo htmlspecialchars($row['grade']); ?></span></td>
-                                        </tr>
-                                    <?php 
-                                        }
-                                    } else {
-                                        echo "<tr><td colspan='5' class='text-center text-muted'>No results found</td></tr>";
-                                    }
-                                    ?>
-                                </tbody>
-                            </table>
-                        </div>
+                                <?php endwhile; ?>
+                            <?php else: ?>
+                                <tr>
+                                    <td colspan="7" class="text-center text-muted">
+                                        No courses assigned yet.
+                                    </td>
+                                </tr>
+                            <?php endif; ?>
+                            </tbody>
+                        </table>
                     </div>
+
                 </div>
             </div>
-
-            
-            <div class="row g-4">
-                
-                <div class="col-md-4">
-                    <div class="dashboard-card">
-                        <h6 class="fw-bold text-dark mb-3">Students by Batch</h6>
-                        <div style="height: 240px; display: flex; justify-content: center;">
-                            <canvas id="batchPieChart"></canvas>
-                        </div>
-                    </div>
-                </div>
-                
-                <!-- Footer Area -->
-    <footer class="bg-white py-3 border-top mt-5 small text-muted">
-        <div class="container-fluid px-5 d-flex justify-content-between">
-            <span>© <?php echo date('Y'); ?> <a href="#" class="text-decoration-none">Metropolitan University</a></span>
-            <span>© <?php echo date('Y'); ?> <a href="#" class="text-decoration-none">Metropolitan University</a>. All rights reserved.</span>
-            <span>Developed by Maliha Tabassum Hridila</span>
         </div>
-    </footer>
-                <!-- Results Overview (By Grade) -->
-                <div class="col-md-4">
-                    <div class="dashboard-card">
-                        <h6 class="fw-bold text-dark mb-3">Results Overview (By Grade)</h6>
-                        <div style="height: 240px;">
-                            <canvas id="gradeBarChart"></canvas>
-                        </div>
-                    </div>
-                </div>
 
-                
-                <div class="col-md-4">
-                    <div class="dashboard-card">
-                        <h6 class="fw-bold text-dark mb-3">System Info</h6>
-                        <table class="w-100 sys-info-table">
-                            <tr>
-                                <td class="text-secondary fw-medium"><i class="fa-regular fa-calendar me-2 text-primary"></i> Today's Date</td>
-                                <td class="text-end fw-semibold text-dark"><?php echo date('d M Y'); ?></td>
-                            </tr>
-                            <tr>
-                                <td class="text-secondary fw-medium"><i class="fa-regular fa-clock me-2 text-success"></i> Current Time</td>
-                                <td class="text-end fw-semibold text-dark" id="live-clock"><?php echo date('h:i:s A'); ?></td>
-                            </tr>
-                            <tr>
-                                <td class="text-secondary fw-medium"><i class="fa-regular fa-user me-2 text-info"></i> Logged In As</td>
-                                <td class="text-end fw-semibold text-dark">Teacher</td>
-                            </tr>
-                            <tr>
-                                <td class="text-secondary fw-medium"><i class="fa-solid fa-shield-halved me-2 text-danger"></i> User Role</td>
-                                <td class="text-end fw-semibold text-dark"><span class="badge bg-danger-subtle text-danger px-2 py-1 rounded">Teacher</span></td>
-                            </tr>
+        <!-- Recent Results and Teacher Information -->
+        <div class="row g-4">
+
+            <div class="col-lg-7">
+                <div class="dashboard-card">
+                    <div class="d-flex justify-content-between align-items-center mb-3">
+                        <h6 class="fw-bold m-0">Recent Results Added</h6>
+                        <a href="teacher_view_result.php" class="btn btn-sm btn-primary">View All</a>
+                    </div>
+
+                    <div class="table-responsive">
+                        <table class="table table-hover">
+                            <thead>
+                                <tr>
+                                    <th>Student ID</th>
+                                    <th>Student Name</th>
+                                    <th>Course</th>
+                                    <th>Marks</th>
+                                    <th>Grade</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                            <?php if ($recent_results && mysqli_num_rows($recent_results) > 0): ?>
+                                <?php while ($row = mysqli_fetch_assoc($recent_results)): ?>
+                                    <tr>
+                                        <td><?php echo htmlspecialchars($row['student_id']); ?></td>
+                                        <td><?php echo htmlspecialchars($row['student_name']); ?></td>
+                                        <td><?php echo htmlspecialchars($row['course_code']); ?></td>
+                                        <td><?php echo htmlspecialchars($row['marks']); ?></td>
+                                        <td>
+                                            <span class="badge <?php echo $row['grade'] === 'F' ? 'bg-danger' : 'bg-success'; ?>">
+                                                <?php echo htmlspecialchars($row['grade']); ?>
+                                            </span>
+                                        </td>
+                                    </tr>
+                                <?php endwhile; ?>
+                            <?php else: ?>
+                                <tr>
+                                    <td colspan="5" class="text-center text-muted">No results found.</td>
+                                </tr>
+                            <?php endif; ?>
+                            </tbody>
                         </table>
                     </div>
                 </div>
             </div>
 
+            <div class="col-lg-5">
+                <div class="dashboard-card">
+                    <h6 class="fw-bold mb-3">Teacher Information</h6>
+
+                    <table class="w-100 sys-info-table">
+                        <tr>
+                            <td class="text-secondary">Teacher Name</td>
+                            <td class="text-end fw-semibold"><?php echo htmlspecialchars($teacher_name); ?></td>
+                        </tr>
+                        <tr>
+                            <td class="text-secondary">Designation</td>
+                            <td class="text-end fw-semibold"><?php echo htmlspecialchars($teacher_designation); ?></td>
+                        </tr>
+                        <tr>
+                            <td class="text-secondary">Department</td>
+                            <td class="text-end fw-semibold"><?php echo htmlspecialchars($teacher_department); ?></td>
+                        </tr>
+                        <tr>
+                            <td class="text-secondary">Today's Date</td>
+                            <td class="text-end fw-semibold"><?php echo date('d M Y'); ?></td>
+                        </tr>
+                        <tr>
+                            <td class="text-secondary">User Role</td>
+                            <td class="text-end">
+                                <span class="badge bg-danger-subtle text-danger">Teacher</span>
+                            </td>
+                        </tr>
+                    </table>
+                </div>
+            </div>
+
         </div>
     </div>
 
-    
-    <script>
-        
-        function updateClock() {
-            const now = new Date();
-            let hours = now.getHours();
-            let minutes = now.getMinutes();
-            let seconds = now.getSeconds();
-            const ampm = hours >= 12 ? 'PM' : 'AM';
-            hours = hours % 12;
-            hours = hours ? hours : 12; 
-            minutes = minutes < 10 ? '0'+minutes : minutes;
-            seconds = seconds < 10 ? '0'+seconds : seconds;
-            document.getElementById('live-clock').innerHTML = hours + ':' + minutes + ':' + seconds + ' ' + ampm;
-        }
-        setInterval(updateClock, 1000);
+    <footer class="bg-white py-3 border-top mt-3 small text-muted">
+        <div class="container-fluid px-4 d-flex justify-content-between flex-wrap gap-2">
+            <span>© <?php echo date('Y'); ?> Metropolitan University</span>
+            <span>All rights reserved.</span>
+            <span>Developed by Isleha yemmi faiza</span>
+        </div>
+    </footer>
 
-        // pie chart (Students by Batch)
-        const ctxPie = document.getElementById('batchPieChart').getContext('2d');
-        new Chart(ctxPie, {
-            type: 'pie',
-            data: {
-                labels: <?php echo json_encode($batch_labels); ?>,
-                datasets: [{
-                    data: <?php echo json_encode($batch_counts); ?>,
-                    backgroundColor: ['#36a2eb', '#4bc0c0', '#ff9f40', '#ff6384', '#9966ff'],
-                    borderWidth: 1
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                plugins: { legend: { position: 'bottom', labels: { boxWidth: 12, font: { size: 11 } } } }
-            }
-        });
-
-        // bar chart (Results Overview)
-        const ctxBar = document.getElementById('gradeBarChart').getContext('2d');
-        new Chart(ctxBar, {
-            type: 'bar',
-            data: {
-                labels: <?php echo json_encode($grades); ?>,
-                datasets: [{
-                    data: <?php echo json_encode($grade_counts); ?>,
-                    backgroundColor: '#5bc0de',
-                    borderRadius: 4
-                }]
-            },
-            options: {
-                responsive: true,
-                maintainAspectRatio: false,
-                scales: {
-                    y: { beginAtZero: true, grid: { color: '#f8f9fa' } },
-                    x: { grid: { display: false } }
-                },
-                plugins: { legend: { display: false } }
-            }
-        });
-    </script>
-
-    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+</div>
 </body>
 </html>

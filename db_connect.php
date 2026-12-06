@@ -4,7 +4,7 @@ $conn = mysqli_connect(
     "localhost",
     "root",
     "",
-    "student_result_management",
+    "student_result_db",
 );
 
 if(!$conn){

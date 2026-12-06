@@ -12,30 +12,53 @@ if (!isset($_GET['course_id'])) {
     exit();
 }
 
-$course_id = mysqli_real_escape_string($conn, $_GET['course_id']);
+$course_id = intval($_GET['course_id']);
 
-// Check if course exists
-$check = mysqli_query($conn, "SELECT * FROM course WHERE course_id='$course_id'");
+// Check course exists
+$stmt = $conn->prepare("SELECT course_id FROM courses WHERE course_id = ?");
+$stmt->bind_param("i", $course_id);
+$stmt->execute();
 
-if(mysqli_num_rows($check)==0){
-    header("Location: admin_manage_courses.php");
+$course = $stmt->get_result()->fetch_assoc();
+
+if (!$course) {
+    echo "<script>
+        alert('Course not found!');
+        loadPageContent('admin_manage_courses.php');
+    </script>";
+    exit();
+}
+
+// Check whether course is used in enrollments
+$stmt = $conn->prepare(
+    "SELECT enrollment_id FROM enrollments WHERE course_id = ? LIMIT 1"
+);
+$stmt->bind_param("i", $course_id);
+$stmt->execute();
+
+$enrollment = $stmt->get_result()->fetch_assoc();
+
+if ($enrollment) {
+    echo "<script>
+        alert('This course is already assigned to students. It cannot be deleted.');
+        loadPageContent('admin_manage_courses.php');
+    </script>";
     exit();
 }
 
 // Delete course
-$delete = mysqli_query($conn, "DELETE FROM course WHERE course_id='$course_id'");
+$stmt = $conn->prepare("DELETE FROM courses WHERE course_id = ?");
+$stmt->bind_param("i", $course_id);
 
-if($delete){
-
-    header("Location: admin_manage_courses.php?msg=deleted");
-    exit();
-
-}else{
-
+if ($stmt->execute()) {
     echo "<script>
-            alert('Failed to delete course!');
-            window.location='admin_manage_courses.php';
-          </script>";
-
+        alert('Course Deleted Successfully!');
+        loadPageContent('admin_manage_courses.php');
+    </script>";
+} else {
+    echo "<script>
+        alert('Failed to delete course!');
+        loadPageContent('admin_manage_courses.php');
+    </script>";
 }
 ?>
